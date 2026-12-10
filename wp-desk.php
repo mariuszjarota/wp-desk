@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WP Desk
  * Description: A shared inbox for your website forms. Collect submissions from any form plugin, reply from inside WordPress and keep the whole conversation in one place.
- * Version: 0.3.0
+ * Version: 0.4.0
  * Author: Mariusz Jarota
  * Author URI: https://www.mariuszjarota.pl
  * Requires at least: 6.5
