@@ -12,12 +12,16 @@ function wpdesk_sanitize_settings( $in ) {
 	$d   = wpdesk_defaults();
 	$out = array();
 
-	$out['sources']     = array();
-	$out['sources_set'] = 1;
-	foreach ( (array) ( isset( $in['sources'] ) ? $in['sources'] : array() ) as $k ) {
-		$k = sanitize_key( $k );
-		if ( isset( wpdesk_sources()[ $k ] ) && ! in_array( $k, $out['sources'], true ) ) {
-			$out['sources'][] = $k;
+	// The form posts one switch per source; a source that is not switched on is off.
+	$sw  = isset( $in['sources'] ) && is_array( $in['sources'] ) ? $in['sources'] : array();
+	$on  = array();
+	foreach ( $sw as $k => $v ) {
+		$on[] = is_int( $k ) ? sanitize_key( $v ) : ( ! empty( $v ) ? sanitize_key( $k ) : '' );
+	}
+	$out['sources_off'] = array();
+	foreach ( array_keys( wpdesk_sources() ) as $k ) {
+		if ( ! in_array( $k, $on, true ) ) {
+			$out['sources_off'][] = $k;
 		}
 	}
 	$out['from_name']   = isset( $in['from_name'] ) ? wpdesk_line( $in['from_name'] ) : '';
@@ -35,6 +39,8 @@ function wpdesk_sanitize_settings( $in ) {
 function wpdesk_render_settings() {
 	$s       = wpdesk_settings();
 	$sources = wpdesk_sources();
+	$forms   = wpdesk_detect_forms();
+	$counts  = wpdesk_source_counts();
 	?>
 	<div class="wrap wpd wpd-settings">
 		<?php wpdesk_render_head( __( 'Settings', 'wp-desk' ), __( 'Choose which forms feed the desk and how replies are sent.', 'wp-desk' ) ); ?>
@@ -46,21 +52,45 @@ function wpdesk_render_settings() {
 
 			<div class="wpd-card">
 				<h2><?php esc_html_e( 'Form sources', 'wp-desk' ); ?></h2>
-				<p class="wpd-muted"><?php esc_html_e( 'Every submission from a selected source becomes a ticket. Detected plugins are marked. You can switch a source off at any time; existing tickets stay.', 'wp-desk' ); ?></p>
+				<p class="wpd-muted"><?php esc_html_e( 'WP Desk finds the form plugins installed on this site by itself. Every detected plugin starts sending submissions to the desk right away; switch one off to stop it. Existing tickets stay.', 'wp-desk' ); ?></p>
 				<ul class="wpd-sources">
 					<?php foreach ( $sources as $key => $src ) : ?>
-						<li>
-							<label>
-								<input type="checkbox" name="s[sources][]" value="<?php echo esc_attr( $key ); ?>" <?php checked( wpdesk_source_enabled( $key ) ); ?>>
-								<strong><?php echo esc_html( $src['label'] ); ?></strong>
+						<?php
+						$found = isset( $forms[ $key ] );
+						$n     = isset( $counts[ $key ] ) ? (int) $counts[ $key ] : 0;
+						?>
+						<li class="<?php echo $src['available'] ? 'is-detected' : 'is-missing'; ?>">
+							<label class="wpd-switch">
+								<input type="checkbox" name="s[sources][<?php echo esc_attr( $key ); ?>]" value="1" <?php checked( wpdesk_source_enabled( $key ) ); ?>>
+								<span class="wpd-slider" aria-hidden="true"></span>
+								<span class="screen-reader-text"><?php echo esc_html( $src['label'] ); ?></span>
 							</label>
+							<div class="wpd-source-main">
+								<strong><?php echo esc_html( $src['label'] ); ?></strong>
+								<span class="wpd-muted">
+									<?php
+									if ( ! $src['available'] ) {
+										esc_html_e( 'Not installed on this site', 'wp-desk' );
+									} elseif ( $found && $forms[ $key ] ) {
+										/* translators: 1: number of forms, 2: form titles */
+										echo esc_html( sprintf( _n( '%1$d form: %2$s', '%1$d forms: %2$s', count( $forms[ $key ] ), 'wp-desk' ), count( $forms[ $key ] ), implode( ', ', array_slice( $forms[ $key ], 0, 4 ) ) . ( count( $forms[ $key ] ) > 4 ? '…' : '' ) ) );
+									} else {
+										esc_html_e( 'Detected. Forms appear here once they send their first submission.', 'wp-desk' );
+									}
+									?>
+								</span>
+							</div>
 							<span class="wpd-pill <?php echo $src['available'] ? 'is-ok' : ''; ?>"><?php echo $src['available'] ? esc_html__( 'Detected', 'wp-desk' ) : esc_html__( 'Not installed', 'wp-desk' ); ?></span>
+							<?php if ( $n ) : ?><span class="wpd-pill"><?php echo esc_html( sprintf( /* translators: %d: ticket count */ _n( '%d ticket', '%d tickets', $n, 'wp-desk' ), $n ) ); ?></span><?php endif; ?>
 						</li>
 					<?php endforeach; ?>
-					<li>
-						<label><input type="checkbox" checked disabled> <strong><?php esc_html_e( 'Any other form (PHP action)', 'wp-desk' ); ?></strong></label>
+					<li class="is-detected">
+						<label class="wpd-switch"><input type="checkbox" checked disabled><span class="wpd-slider" aria-hidden="true"></span><span class="screen-reader-text"><?php esc_html_e( 'Any other form', 'wp-desk' ); ?></span></label>
+						<div class="wpd-source-main">
+							<strong><?php esc_html_e( 'Any other form (PHP action)', 'wp-desk' ); ?></strong>
+							<span class="wpd-muted"><code>do_action( 'wpdesk_submit', array( 'name' =&gt; '…', 'email' =&gt; '…', 'message' =&gt; '…' ) );</code></span>
+						</div>
 						<span class="wpd-pill is-ok"><?php esc_html_e( 'Always on', 'wp-desk' ); ?></span>
-						<p class="wpd-muted"><code>do_action( 'wpdesk_submit', array( 'name' =&gt; '…', 'email' =&gt; '…', 'message' =&gt; '…' ) );</code></p>
 					</li>
 				</ul>
 			</div>
@@ -91,10 +121,10 @@ function wpdesk_render_settings() {
 				<h2><?php esc_html_e( 'Notifications', 'wp-desk' ); ?></h2>
 				<table class="form-table" role="presentation">
 					<tr><th scope="row"><?php esc_html_e( 'New ticket', 'wp-desk' ); ?></th>
-						<td><label><input type="checkbox" name="s[notify]" value="1" <?php checked( ! empty( $s['notify'] ) ); ?>> <?php esc_html_e( 'E-mail me when a ticket arrives', 'wp-desk' ); ?></label><br>
+						<td><label class="wpd-switch-row"><span class="wpd-switch"><input type="checkbox" name="s[notify]" value="1" <?php checked( ! empty( $s['notify'] ) ); ?>><span class="wpd-slider" aria-hidden="true"></span></span> <?php esc_html_e( 'E-mail me when a ticket arrives', 'wp-desk' ); ?></label><br>
 						<input class="regular-text" type="email" name="s[notify_to]" value="<?php echo esc_attr( $s['notify_to'] ); ?>" placeholder="<?php echo esc_attr( (string) get_option( 'admin_email' ) ); ?>"></td></tr>
 					<tr><th scope="row"><?php esc_html_e( 'Auto-reply', 'wp-desk' ); ?></th>
-						<td><label><input type="checkbox" name="s[ack]" value="1" <?php checked( ! empty( $s['ack'] ) ); ?>> <?php esc_html_e( 'Send the customer a confirmation', 'wp-desk' ); ?></label>
+						<td><label class="wpd-switch-row"><span class="wpd-switch"><input type="checkbox" name="s[ack]" value="1" <?php checked( ! empty( $s['ack'] ) ); ?>><span class="wpd-slider" aria-hidden="true"></span></span> <?php esc_html_e( 'Send the customer a confirmation', 'wp-desk' ); ?></label>
 						<textarea class="large-text" rows="5" name="s[ack_text]"><?php echo esc_textarea( $s['ack_text'] ); ?></textarea>
 						<p class="description"><?php esc_html_e( 'Placeholders: {name}, {number}.', 'wp-desk' ); ?></p></td></tr>
 				</table>

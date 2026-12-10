@@ -15,7 +15,7 @@ Collect submissions from any form plugin, answer them from inside WordPress and 
 </div>
 
 <p align="center">
-  <img src="docs/screenshot-inbox.png" alt="WP Desk inbox: views, ticket list and a conversation with a reply composer" width="920">
+  <img src="docs/screenshot-list.png" alt="WP Desk inbox as a list: status tabs, bulk actions and a table of tickets" width="920">
 </p>
 
 ## Why
@@ -24,19 +24,26 @@ Form plugins are good at collecting messages and bad at what comes next. The ans
 
 ## Features
 
-- **Inbox layout.** Views with counts on the left, searchable ticket list in the middle, conversation on the right. Unread tickets are bold, the menu shows how many are waiting.
+- **Two layouts, one click apart.** A clear **list** (ticket, subject with a preview of the last message, sender, source, status, last activity) with status tabs, search, bulk actions and paging, in the spirit of osTicket. Or a **board** with a column per status where you drag a card to change its status. WP Desk remembers your choice.
+- **Finds your forms by itself.** Installed form plugins are detected automatically and start feeding the desk right away; Settings lists the forms it found and how many tickets each source produced. Each source has an on/off switch.
 - **Reply from the desk.** Write the answer in the ticket; it goes out by e-mail with your signature, a `Reply-To` of your choice and the ticket number in the subject (`Re: Quote request [#1042]`).
 - **Nothing gets lost.** A reply is saved before it is sent. If the mail server refuses it, the message stays in the thread marked *Not delivered*.
 - **Internal notes** that are never mailed, and **Log customer reply** to paste an answer that arrived by e-mail into the thread.
 - **Statuses**: New, Open, Pending, Solved. Choose the status a reply sets (default: Pending).
-- **Works with the forms you already have.** Pick the sources in *Desk → Settings*; see the table below. Anything else can send tickets through one PHP action.
+- **Works with the forms you already have.** Detected automatically, with an on/off switch per source in *Desk → Settings*; see the table below. Anything else can send tickets through one PHP action.
 - **New ticket notifications** and an optional **auto-reply** to the customer.
 - **Import** of earlier submissions (currently from *Dobry Elektryk: Formularz*), idempotent and silent.
 - **Private by design.** Tickets live in your own database as private, non-public post types. No external service, no tracking, no data leaves your site except the mails you send.
 - **Light.** No dependencies, no build step, no custom tables. Assets load only on the Desk screens.
 
 <p align="center">
-  <img src="docs/screenshot-settings.png" alt="WP Desk settings: form sources and reply options" width="780">
+  <img src="docs/screenshot-board.png" alt="WP Desk board: New, Open, Pending and Solved columns with ticket cards" width="920">
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-ticket.png" alt="A ticket: conversation, internal note, reply composer and details" width="760">
+  <br>
+  <img src="docs/screenshot-settings.png" alt="WP Desk settings: detected form plugins with on/off switches" width="760">
 </p>
 
 ## Supported forms
@@ -65,7 +72,7 @@ How fields are mapped: the first e-mail-like value becomes the customer's addres
 1. Download the latest `wp-desk.zip` from [Releases](../../releases).
 2. In WordPress open **Plugins → Add New → Upload Plugin**, choose the ZIP and activate it.
 
-Then open **Desk → Settings**, tick the form sources you use and set your sender name and address.
+Then open **Desk → Settings** to review the detected sources and set your sender name and address. Nothing needs to be switched on by hand: a form plugin you install later starts sending tickets automatically.
 
 Requires WordPress 6.5+ and PHP 7.4+. Mail is sent with `wp_mail()`, so pair it with an SMTP plugin for reliable delivery.
 
@@ -91,6 +98,7 @@ do_action( 'wpdesk_submit', array(
 | Hook | Type | Purpose |
 | --- | --- | --- |
 | `wpdesk_capability` | filter | Capability required to use the desk (default `manage_options`). |
+| `wpdesk_detected_forms` | filter | Add or change the forms shown per source in Settings. |
 | `wpdesk_ingest_data` | filter | Adjust or reject (return `false`) a submission before the ticket is created. |
 | `wpdesk_ticket_created` | action | `( $ticket_id, $data )` after a ticket exists. |
 | `wpdesk_reply_sent` | action | `( $ticket_id, $result )` after a reply was recorded. |
@@ -99,7 +107,7 @@ do_action( 'wpdesk_submit', array(
 ## Roadmap
 
 - Read customers' e-mail replies back into the ticket (IMAP or an inbound webhook)
-- Assignees, tags and canned replies
+- Assignees, tags, canned replies and saved filters
 - Attachments
 - REST endpoint for intake from external forms
 - Translations (the interface is English; a Polish translation is planned)

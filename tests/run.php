@@ -123,12 +123,15 @@ ok( ! $GLOBALS['mails'] && $s > 0, 'silent import sends nothing' );
 
 /* ---------- Settings sanitizing and source switch ---------- */
 $san = wpdesk_sanitize_settings( array( 'sources' => array( 'cf7', 'evil', 'cf7' ), 'from_email' => 'nope', 'after_reply' => 'hack', 'notify_to' => 'x@y.pl' ) );
-ok( array( 'cf7' ) === $san['sources'] && '' === $san['from_email'] && 'pending' === $san['after_reply'] && 'x@y.pl' === $san['notify_to'], 'settings sanitized (unknown source, bad e-mail, bad status)' );
+ok( ! in_array( 'cf7', $san['sources_off'], true ) && in_array( 'wpforms', $san['sources_off'], true ) && '' === $san['from_email'] && 'pending' === $san['after_reply'] && 'x@y.pl' === $san['notify_to'], 'settings sanitized (unknown source, bad e-mail, bad status)' );
 $GLOBALS['opt']['wpdesk_settings'] = array();
-ok( wpdesk_source_enabled( 'cf7' ) && wpdesk_source_enabled( 'wpforms' ), 'before first save every source is on' );
-update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array( 'wpforms' ), 'notify' => 0 ) ) );
-ok( ! wpdesk_source_enabled( 'cf7' ) && wpdesk_source_enabled( 'wpforms' ), 'after saving only ticked sources are on' );
-update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array_keys( wpdesk_sources() ), 'notify' => 0 ) ) );
+ok( wpdesk_source_enabled( 'cf7' ) && wpdesk_source_enabled( 'wpforms' ), 'before first save every source is on (new form plugins feed the desk automatically)' );
+update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array( 'wpforms' => '1', 'cf7' => '0' ), 'notify' => 0 ) ) );
+ok( ! wpdesk_source_enabled( 'cf7' ) && wpdesk_source_enabled( 'wpforms' ) && ! wpdesk_source_enabled( 'gravity' ), 'switches: on only where posted as 1' );
+$GLOBALS['opt']['wpdesk_settings'] = array( 'sources_set' => 1, 'sources' => array( 'ninja' ) );
+ok( wpdesk_source_enabled( 'ninja' ) && ! wpdesk_source_enabled( 'cf7' ), 'settings saved by 0.1/0.2 are migrated to the switch model' );
+update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array_fill_keys( array_keys( wpdesk_sources() ), 1 ), 'notify' => 0 ) ) );
+ok( array() === wpdesk_settings()['sources_off'], 'all switched on leaves the off list empty' );
 
 /* ---------- Adapters (payload shapes written from each plugin's documented hooks) ---------- */
 $before = count( wpdesk_ticket_ids( 'all' ) );
@@ -194,11 +197,11 @@ $last = wpdesk_ticket( wpdesk_ticket_ids( 'all' )[0] );
 ok( 'elementor' === $last['source'] && 'Ela' === $last['name'] && 'Elementor contact' === $last['subject'], 'adapter Elementor Pro' );
 
 // A switched-off source creates nothing
-update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array( 'ninja' ) ) ) );
+update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array( 'ninja' => 1 ) ) ) );
 $cnt = count( wpdesk_ticket_ids( 'all' ) );
 do_action( 'wpforms_process_complete', array( array( 'name' => 'Email', 'type' => 'email', 'value' => 'off@example.com' ) ), array(), array(), 77 );
 ok( count( wpdesk_ticket_ids( 'all' ) ) === $cnt, 'switched-off source creates nothing' );
-update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array_keys( wpdesk_sources() ), 'notify' => 0 ) ) );
+update_option( 'wpdesk_settings', wpdesk_sanitize_settings( array( 'sources' => array_fill_keys( array_keys( wpdesk_sources() ), 1 ), 'notify' => 0 ) ) );
 
 // de-formularz (CPT `zgloszenia`) hook + import
 $GLOBALS['types']['zgloszenia'] = array();
@@ -224,7 +227,7 @@ ob_start();
 wpdesk_render_inbox();
 $html = ob_get_clean();
 $_GET = array();
-ok( false !== strpos( $html, 'wpd-shell' ) && false !== strpos( $html, 'Anna Nowak' ), 'inbox renders the list' );
+ok( false !== strpos( $html, 'wpd-table' ) && false !== strpos( $html, 'Anna Nowak' ) && false !== strpos( $html, 'wpd-layout' ), 'inbox renders the list table and the layout switch' );
 
 $xss = wpdesk_create_ticket( array( 'name' => '<script>alert(1)</script>', 'email' => 'x@example.com', 'subject' => '"><img src=x onerror=alert(2)>', 'message' => '<b>bold</b> & <script>bad()</script>', 'page' => 'javascript:alert(3)', 'fields' => array( '<i>k</i>' => '<u>v</u>' ), 'silent' => true ) );
 $_GET = array( 'page' => 'wp-desk', 'ticket' => (string) $xss );
@@ -247,6 +250,8 @@ ob_start();
 wpdesk_render_settings();
 $html = ob_get_clean();
 ok( false !== strpos( $html, 'Contact Form 7' ) && false !== strpos( $html, 'wpdesk_save_settings' ) && false !== strpos( $html, 'Import now' ), 'settings page: sources, form, import (zgloszenia present)' );
+ok( substr_count( $html, 'wpd-switch' ) >= 9 && false !== strpos( $html, 'name="s[sources][cf7]"' ) && false !== strpos( $html, 'name="s[notify]"' ), 'settings use switches for sources, notifications and auto-reply' );
+ok( false !== strpos( $html, 'Not installed on this site' ), 'undetected plugins are labelled' );
 
 /* ---------- Handlers: capability, nonce, flow ---------- */
 function run_handler( $action, $post ) {
@@ -288,12 +293,96 @@ $GLOBALS['mail_fail'] = true;
 $loc = run_handler( 'wpdesk_reply', array( 'ticket' => $tid, 'body' => 'will fail', 'kind' => 'reply' ) );
 ok( false !== strpos( $loc, 'notice=unsent' ), 'failed delivery shows the warning notice' );
 $GLOBALS['mail_fail'] = false;
-run_handler( 'wpdesk_save_settings', array( 's' => array( 'sources' => array( 'cf7' ), 'signature' => 'Sig' ) ) );
-ok( array( 'cf7' ) === wpdesk_settings()['sources'] && 'Sig' === wpdesk_settings()['signature'], 'settings handler saves sanitized values' );
+run_handler( 'wpdesk_save_settings', array( 's' => array( 'sources' => array( 'cf7' => '1' ), 'signature' => 'Sig' ) ) );
+ok( ! in_array( 'cf7', wpdesk_settings()['sources_off'], true ) && in_array( 'gravity', wpdesk_settings()['sources_off'], true ) && 'Sig' === wpdesk_settings()['signature'], 'settings handler saves sanitized values' );
 $msgsBefore = count( $GLOBALS['posts'] );
 run_handler( 'wpdesk_delete', array( 'ticket' => $tid ) );
 ok( null === wpdesk_ticket( $tid ) && count( $GLOBALS['posts'] ) < $msgsBefore - 1, 'delete handler removes the ticket and its messages' );
 ok( false === wpdesk_set_status( $z, 'open' ), 'foreign post types are not treated as tickets' );
+
+
+/* ---------- Layouts: list, board, detection, bulk, drag & drop ---------- */
+$GLOBALS['umeta'] = array();
+$_GET = array();
+ok( 'list' === wpdesk_layout(), 'default layout is the list' );
+$_GET = array( 'layout' => 'board' );
+ok( 'board' === wpdesk_layout(), 'layout=board switches' );
+$_GET = array();
+ok( 'board' === wpdesk_layout(), 'the layout choice is remembered per user' );
+$_GET = array( 'layout' => 'evil' );
+ok( 'board' === wpdesk_layout(), 'an unknown layout value is ignored' );
+
+$_GET = array( 'page' => 'wp-desk' );
+ob_start(); wpdesk_render_inbox(); $html = ob_get_clean();
+ok( false !== strpos( $html, 'class="wpd-board"' ) && 4 === substr_count( $html, 'class="wpd-col is-' ), 'board layout: four status columns' );
+ok( false !== strpos( $html, 'draggable="true"' ) && false !== strpos( $html, 'data-status="solved"' ), 'board cards are draggable, columns carry their status' );
+$bx = wpdesk_create_ticket( array( 'name' => '<b>X</b>', 'email' => 'bx@example.com', 'subject' => '<img src=x onerror=1>', 'message' => 'm', 'silent' => true ) );
+ob_start(); wpdesk_render_inbox(); $html = ob_get_clean();
+ok( false === strpos( $html, '<img src=x' ) && false === strpos( $html, '<b>X</b>' ), 'board: card content is escaped' );
+$_GET = array( 'page' => 'wp-desk', 'layout' => 'list' );
+ob_start(); wpdesk_render_inbox(); $html = ob_get_clean();
+ok( false !== strpos( $html, 'name="ids[]"' ) && false !== strpos( $html, 'value="status:solved"' ) && false !== strpos( $html, 'value="delete"' ), 'list: checkboxes and bulk actions' );
+ok( false !== strpos( $html, 'wpd-state is-' ) && false !== strpos( $html, 'wpd-tag' ), 'list: status pill and source tag columns' );
+
+// pagination
+$GLOBALS['mails'] = array();
+for ( $i = 0; $i < 30; $i++ ) { wpdesk_create_ticket( array( 'name' => 'Bulk ' . $i, 'email' => 'b' . $i . '@example.com', 'message' => 'x', 'silent' => true ) ); }
+$_GET = array( 'page' => 'wp-desk', 'view' => 'all', 'paged' => '2' );
+ob_start(); wpdesk_render_inbox(); $html = ob_get_clean();
+ok( false !== strpos( $html, 'wpd-pager' ) && substr_count( $html, 'name="ids[]"' ) <= WPDESK_PER_PAGE, 'list is paginated' );
+$_GET = array();
+
+// bulk handler
+$ids = array_slice( wpdesk_ticket_ids( 'new' ), 0, 3 );
+$loc = run_handler( 'wpdesk_bulk', array( 'bulk' => 'status:solved', 'ids' => $ids, 'view' => 'all' ) );
+$allsolved = true;
+foreach ( $ids as $i ) { if ( 'solved' !== wpdesk_ticket( $i )['status'] ) { $allsolved = false; } }
+ok( $allsolved && false !== strpos( $loc, 'notice=bulk' ), 'bulk: status applied to every ticked ticket' );
+$before = count( wpdesk_ticket_ids( 'all' ) );
+run_handler( 'wpdesk_bulk', array( 'bulk' => 'delete', 'ids' => array( $ids[0], 999999 ) ) );
+ok( count( wpdesk_ticket_ids( 'all' ) ) === $before - 1, 'bulk: delete removes only real tickets' );
+$st0 = wpdesk_ticket( $ids[1] )['status'];
+run_handler( 'wpdesk_bulk', array( 'bulk' => 'status:bogus', 'ids' => array( $ids[1] ) ) );
+ok( wpdesk_ticket( $ids[1] )['status'] === $st0, 'bulk: unknown status ignored' );
+$GLOBALS['can'] = false;
+ok( 0 === strpos( run_handler( 'wpdesk_bulk', array( 'bulk' => 'delete', 'ids' => array( $ids[1] ) ) ), 'EX:die' ) && null !== wpdesk_ticket( $ids[1] ), 'bulk refuses without capability' );
+$GLOBALS['can'] = true;
+
+// board drag & drop endpoint
+function run_ajax( $post ) {
+	$_POST = $post;
+	try { do_action( 'wp_ajax_wpdesk_move' ); } catch ( JsonEx $e ) { return $e; } catch ( Exception $e ) { return $e->getMessage(); }
+	return null;
+}
+$mv = wpdesk_create_ticket( array( 'name' => 'Mover', 'email' => 'mv@example.com', 'message' => 'm', 'silent' => true ) );
+$r  = run_ajax( array( 'ticket' => $mv, 'status' => 'pending' ) );
+ok( $r instanceof JsonEx && $r->ok && 'pending' === wpdesk_ticket( $mv )['status'] && ! wpdesk_ticket( $mv )['unread'], 'board move: status changed and ticket marked read' );
+$r = run_ajax( array( 'ticket' => $mv, 'status' => 'nope' ) );
+ok( $r instanceof JsonEx && ! $r->ok && 'pending' === wpdesk_ticket( $mv )['status'], 'board move: invalid status rejected' );
+$GLOBALS['badnonce'] = true;
+ok( 'nonce' === run_ajax( array( 'ticket' => $mv, 'status' => 'solved' ) ), 'board move: bad nonce rejected' );
+$GLOBALS['badnonce'] = false;
+$GLOBALS['can'] = false;
+$r = run_ajax( array( 'ticket' => $mv, 'status' => 'solved' ) );
+ok( $r instanceof JsonEx && ! $r->ok && 'pending' === wpdesk_ticket( $mv )['status'], 'board move: refused without capability' );
+$GLOBALS['can'] = true;
+
+// form detection
+$GLOBALS['types']['wpcf7_contact_form'] = array();
+wp_insert_post( array( 'post_type' => 'wpcf7_contact_form', 'post_title' => 'Contact form 1' ) );
+wp_insert_post( array( 'post_type' => 'wpcf7_contact_form', 'post_title' => 'Quote form' ) );
+eval( 'class WPCF7_ContactForm {}' );
+if ( ! function_exists( 'de_fz_create' ) ) { eval( 'function de_fz_create() {}' ); }
+$det = wpdesk_detect_forms();
+ok( isset( $det['cf7'] ) && array( 'Contact form 1', 'Quote form' ) === $det['cf7'], 'detection: Contact Form 7 forms are listed by title' );
+ok( isset( $det['de-formularz'] ), 'detection: de-formularz found by its function' );
+ok( ! isset( $det['wpforms'] ) && ! isset( $det['gravity'] ), 'detection: missing plugins are not reported' );
+add_filter( 'wpdesk_detected_forms', function ( $d ) { $d['custom'] = array( 'X' ); return $d; } );
+ok( isset( wpdesk_detect_forms()['custom'] ), 'detection result is filterable' );
+$cnt = wpdesk_source_counts();
+ok( ! empty( $cnt['cf7'] ), 'tickets per source are counted' );
+ob_start(); wpdesk_render_settings(); $html = ob_get_clean();
+ok( false !== strpos( $html, '2 forms: Contact form 1, Quote form' ) && false !== strpos( $html, 'ticket' ), 'settings list the forms found and the ticket count per source' );
 
 /* ---------- Menu ---------- */
 do_action( 'admin_menu' );

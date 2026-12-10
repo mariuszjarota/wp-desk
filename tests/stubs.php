@@ -107,7 +107,12 @@ function wp_slash( $s ) { return addslashes( $s ); }
 function wp_parse_args( $a, $d = array() ) { return array_merge( (array) $d, (array) $a ); }
 function is_wp_error( $x ) { return false; }
 function wp_trim_words( $t, $n = 55, $m = '…' ) { $w = preg_split( '/\s+/', trim( $t ) ); return count( $w ) > $n ? implode( ' ', array_slice( $w, 0, $n ) ) . $m : implode( ' ', $w ); }
-function human_time_diff( $a, $b = 0 ) { return max( 1, round( ( $b - $a ) / 3600 ) ) . ' hours'; }
+function human_time_diff( $a, $b = 0 ) {
+	$d = max( 60, $b - $a );
+	if ( $d < 3600 ) { $n = (int) round( $d / 60 ); return $n . ( 1 === $n ? ' min' : ' mins' ); }
+	if ( $d < 86400 ) { $n = (int) round( $d / 3600 ); return $n . ( 1 === $n ? ' hour' : ' hours' ); }
+	$n = (int) round( $d / 86400 ); return $n . ( 1 === $n ? ' day' : ' days' );
+}
 function wp_date( $f, $t = null ) { return gmdate( $f, $t ?? time() ); }
 function get_bloginfo( $k = '' ) { return 'Acme Co'; }
 function get_userdata( $id ) { return $id ? (object) array( 'display_name' => 'Agent ' . $id ) : false; }
@@ -132,3 +137,15 @@ function add_submenu_page( $parent, $pt, $mt, $cap, $slug, $cb = '' ) { $GLOBALS
 function wp_enqueue_style() {}
 function wp_enqueue_script() {}
 function submit_button() {}
+
+function _n( $single, $plural, $n, $d = '' ) { return 1 === (int) $n ? $single : $plural; }
+function wp_kses_post( $s ) { return $s; }
+function get_user_meta( $u, $k, $single = true ) { return $GLOBALS['umeta'][ $u ][ $k ] ?? ''; }
+function update_user_meta( $u, $k, $v ) { $GLOBALS['umeta'][ $u ][ $k ] = $v; return true; }
+function wp_localize_script() {}
+function wp_create_nonce( $a = '' ) { return 'n'; }
+function check_ajax_referer( $a = '', $q = false ) { if ( ! empty( $GLOBALS['badnonce'] ) ) { throw new Exception( 'nonce' ); } return 1; }
+class JsonEx extends Exception { public $ok; public $data; }
+function wp_send_json_success( $d = null ) { $e = new JsonEx( 'json' ); $e->ok = true; $e->data = $d; throw $e; }
+function wp_send_json_error( $d = null, $c = 0 ) { $e = new JsonEx( 'json' ); $e->ok = false; $e->data = $d; throw $e; }
+function absint( $n ) { return abs( (int) $n ); }

@@ -14,8 +14,7 @@ function wpdesk_cap() {
 
 function wpdesk_defaults() {
 	return array(
-		'sources'     => array(),
-		'sources_set' => 0,
+		'sources_off' => array(),
 		'from_name'   => '',
 		'from_email'  => '',
 		'reply_to'    => '',
@@ -30,7 +29,12 @@ function wpdesk_defaults() {
 
 function wpdesk_settings() {
 	$s = get_option( 'wpdesk_settings', array() );
-	return wp_parse_args( is_array( $s ) ? $s : array(), wpdesk_defaults() );
+	$s = is_array( $s ) ? $s : array();
+	// Settings saved by 0.1/0.2 kept a list of enabled sources; turn it into the list of switched-off ones.
+	if ( ! isset( $s['sources_off'] ) && ! empty( $s['sources_set'] ) && function_exists( 'wpdesk_sources' ) ) {
+		$s['sources_off'] = array_values( array_diff( array_keys( wpdesk_sources() ), (array) ( isset( $s['sources'] ) ? $s['sources'] : array() ) ) );
+	}
+	return wp_parse_args( $s, wpdesk_defaults() );
 }
 
 /** A single-line string with no control characters (safe for mail headers). */
@@ -72,4 +76,14 @@ function wpdesk_initials( $name ) {
 /** A stable hue (0–359) for an avatar, derived from a string. */
 function wpdesk_hue( $seed ) {
 	return hexdec( substr( md5( (string) $seed ), 0, 4 ) ) % 360;
+}
+
+/** The inbox layout the current user last chose: list or board. Passing ?layout= switches and remembers it. */
+function wpdesk_layout() {
+	$l = wpdesk_req( 'layout' );
+	if ( in_array( $l, array( 'list', 'board' ), true ) ) {
+		update_user_meta( get_current_user_id(), 'wpdesk_layout', $l );
+		return $l;
+	}
+	return 'board' === get_user_meta( get_current_user_id(), 'wpdesk_layout', true ) ? 'board' : 'list';
 }

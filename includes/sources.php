@@ -43,13 +43,96 @@ function wpdesk_sources() {
 	);
 }
 
-/** True when a source should create tickets. Until settings are saved, every source is on. */
+/**
+ * True when a source creates tickets. Every source is on unless it was switched off, so a form
+ * plugin installed later starts feeding the desk without any setup.
+ */
 function wpdesk_source_enabled( $key ) {
 	$s = wpdesk_settings();
-	if ( empty( $s['sources_set'] ) ) {
-		return true;
+	return ! in_array( $key, (array) $s['sources_off'], true );
+}
+
+/** Number of tickets per source key. */
+function wpdesk_source_counts() {
+	$out = array();
+	foreach ( wpdesk_ticket_ids( 'all' ) as $id ) {
+		$k         = (string) get_post_meta( $id, '_wd_source', true );
+		$out[ $k ] = isset( $out[ $k ] ) ? $out[ $k ] + 1 : 1;
 	}
-	return in_array( $key, (array) $s['sources'], true );
+	return $out;
+}
+
+/**
+ * Looks up the forms that already exist on this site, per detected source. Titles only.
+ * Sources that cannot list their forms (Elementor) are marked as found on first submission.
+ *
+ * @return array source key => list of form titles.
+ */
+function wpdesk_detect_forms() {
+	$out   = array();
+	$posts = function ( $type ) {
+		$t = array();
+		foreach ( get_posts(
+			array(
+				'post_type'   => $type,
+				'post_status' => 'any',
+				'numberposts' => 50,
+			)
+		) as $p ) {
+			if ( '' !== trim( (string) $p->post_title ) ) {
+				$t[] = (string) $p->post_title;
+			}
+		}
+		return $t;
+	};
+	if ( class_exists( 'WPCF7_ContactForm' ) ) {
+		$out['cf7'] = $posts( 'wpcf7_contact_form' );
+	}
+	if ( function_exists( 'wpforms' ) ) {
+		$out['wpforms'] = $posts( 'wpforms' );
+	}
+	if ( class_exists( 'GFAPI' ) ) {
+		try {
+			$t = array();
+			foreach ( (array) GFAPI::get_forms() as $f ) {
+				if ( ! empty( $f['title'] ) ) {
+					$t[] = (string) $f['title'];
+				}
+			}
+			$out['gravity'] = $t;
+		} catch ( \Throwable $e ) {
+			$out['gravity'] = array();
+		}
+	}
+	if ( defined( 'FLUENTFORM' ) || function_exists( 'wpFluentForm' ) ) {
+		global $wpdb;
+		$t = array();
+		if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'get_col' ) ) {
+			$table = $wpdb->prefix . 'fluentform_forms';
+			if ( $table === $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) ) {
+				$t = array_map( 'strval', (array) $wpdb->get_col( $wpdb->prepare( 'SELECT title FROM %i ORDER BY id DESC LIMIT 50', $table ) ) );
+			}
+		}
+		$out['fluent'] = $t;
+	}
+	if ( function_exists( 'Ninja_Forms' ) ) {
+		try {
+			$t = array();
+			foreach ( (array) Ninja_Forms()->form()->get_forms() as $f ) {
+				$t[] = (string) $f->get_setting( 'title' );
+			}
+			$out['ninja'] = array_values( array_filter( $t ) );
+		} catch ( \Throwable $e ) {
+			$out['ninja'] = array();
+		}
+	}
+	if ( defined( 'ELEMENTOR_PRO_VERSION' ) ) {
+		$out['elementor'] = array();
+	}
+	if ( function_exists( 'de_fz_create' ) ) {
+		$out['de-formularz'] = array( 'Contact form [de_formularz]' );
+	}
+	return apply_filters( 'wpdesk_detected_forms', $out );
 }
 
 /**
