@@ -1,0 +1,116 @@
+<div align="center">
+
+<img src="assets/wp-desk-icon.svg" alt="WP Desk" width="96" height="96">
+
+# WP Desk
+
+**A shared inbox for your website forms.**<br>
+Collect submissions from any form plugin, answer them from inside WordPress and keep every conversation in one place.
+
+[![License: GPL v2+](https://img.shields.io/badge/license-GPL--2.0--or--later-2271b1.svg)](LICENSE)
+![WordPress 6.5+](https://img.shields.io/badge/WordPress-6.5%2B-2271b1)
+![PHP 7.4+](https://img.shields.io/badge/PHP-7.4%2B-777bb4)
+![No dependencies](https://img.shields.io/badge/dependencies-none-00a32a)
+
+</div>
+
+<p align="center">
+  <img src="docs/screenshot-inbox.png" alt="WP Desk inbox: views, ticket list and a conversation with a reply composer" width="920">
+</p>
+
+## Why
+
+Form plugins are good at collecting messages and bad at what comes next. The answer ends up in somebody's mailbox, the history is scattered, and nobody can tell whether a request was handled. WP Desk turns every submission into a **ticket** with a status and a conversation, so the whole thing feels like a small helpdesk (think Zammad or osTicket) without leaving the WordPress admin and without a server of its own.
+
+## Features
+
+- **Inbox layout.** Views with counts on the left, searchable ticket list in the middle, conversation on the right. Unread tickets are bold, the menu shows how many are waiting.
+- **Reply from the desk.** Write the answer in the ticket; it goes out by e-mail with your signature, a `Reply-To` of your choice and the ticket number in the subject (`Re: Quote request [#1042]`).
+- **Nothing gets lost.** A reply is saved before it is sent. If the mail server refuses it, the message stays in the thread marked *Not delivered*.
+- **Internal notes** that are never mailed, and **Log customer reply** to paste an answer that arrived by e-mail into the thread.
+- **Statuses**: New, Open, Pending, Solved. Choose the status a reply sets (default: Pending).
+- **Works with the forms you already have.** Pick the sources in *Desk → Settings*; see the table below. Anything else can send tickets through one PHP action.
+- **New ticket notifications** and an optional **auto-reply** to the customer.
+- **Import** of earlier submissions (currently from *Dobry Elektryk: Formularz*), idempotent and silent.
+- **Private by design.** Tickets live in your own database as private, non-public post types. No external service, no tracking, no data leaves your site except the mails you send.
+- **Light.** No dependencies, no build step, no custom tables. Assets load only on the Desk screens.
+
+<p align="center">
+  <img src="docs/screenshot-settings.png" alt="WP Desk settings: form sources and reply options" width="780">
+</p>
+
+## Supported forms
+
+| Source | Hook used | Notes |
+| --- | --- | --- |
+| Contact Form 7 | `wpcf7_before_send_mail` | |
+| WPForms | `wpforms_process_complete` | entry ID prevents duplicates |
+| Gravity Forms | `gform_after_submission` | composite name fields are joined |
+| Fluent Forms | `fluentform/submission_inserted` (and the legacy name) | |
+| Ninja Forms | `ninja_forms_after_submission` | |
+| Elementor Pro forms | `elementor_pro/forms/new_record` | |
+| Dobry Elektryk: Formularz | `de_form_lead_saved` | plus one-click import of old submissions |
+| **Any other form** | `wpdesk_submit` action | always on |
+
+> **Status of the adapters.** Each adapter is covered by automated tests that feed it the payload documented for that plugin's hook. They have **not yet been run against the live plugins**. If one of them misbehaves on your site, please [open an issue](../../issues) with the plugin version; the field mapping is small and easy to fix.
+
+How fields are mapped: the first e-mail-like value becomes the customer's address; fields labelled or typed as name, phone, subject and message fill the matching ticket fields (English and Polish labels are recognised); everything else is listed under *Details* in the ticket.
+
+## Install
+
+1. Download the latest `wp-desk.zip` from [Releases](../../releases).
+2. In WordPress open **Plugins → Add New → Upload Plugin**, choose the ZIP and activate it.
+3. Open **Desk → Settings**, tick the form sources you use and set your sender name and address.
+
+Requires WordPress 6.5+ and PHP 7.4+. Mail is sent with `wp_mail()`, so pair it with an SMTP plugin for reliable delivery.
+
+## Send tickets from your own code
+
+```php
+do_action( 'wpdesk_submit', array(
+	'name'    => 'Maria Jensen',
+	'email'   => 'maria@example.com',
+	'subject' => 'Quote request',          // optional
+	'message' => 'Hello, could you quote…',
+	'phone'   => '+48 600 000 001',        // optional
+	'source'  => 'my-form',                // optional label
+	'ref'     => 'order-1042',             // optional: the same ref is never imported twice
+	'fields'  => array( 'City' => 'Springfield' ), // optional extra details
+) );
+```
+
+`wpdesk_create_ticket( $data )` does the same and returns the ticket ID.
+
+### Hooks
+
+| Hook | Type | Purpose |
+| --- | --- | --- |
+| `wpdesk_capability` | filter | Capability required to use the desk (default `manage_options`). |
+| `wpdesk_ingest_data` | filter | Adjust or reject (return `false`) a submission before the ticket is created. |
+| `wpdesk_ticket_created` | action | `( $ticket_id, $data )` after a ticket exists. |
+| `wpdesk_reply_sent` | action | `( $ticket_id, $result )` after a reply was recorded. |
+| `wpdesk_status_changed` | action | `( $ticket_id, $status )`. |
+
+## Roadmap
+
+- Read customers' e-mail replies back into the ticket (IMAP or an inbound webhook)
+- Assignees, tags and canned replies
+- Attachments
+- REST endpoint for intake from external forms
+- Translations (the interface is English; a Polish translation is planned)
+
+## Development
+
+```bash
+php tests/run.php     # no WordPress needed: tests run against small stubs
+```
+
+Pushes to `main` run PHP 7.4/8.2/8.3 linting, the test suite, Semgrep, a WordPress 7.1.5/7.2 install check and a package/upgrade test, then publish `wp-desk.zip` as a GitHub Release. Versions are derived from [Conventional Commits](https://www.conventionalcommits.org/) (`feat:` minor, `feat!:` major, anything else patch), so do not edit the version header by hand.
+
+## License
+
+GPL-2.0-or-later. See [LICENSE](LICENSE).
+
+---
+
+<sub>Made by [Mariusz Jarota](https://www.mariuszjarota.pl). "WP Desk" is an independent open-source project and is not affiliated with any commercial WordPress vendor of a similar name.</sub>

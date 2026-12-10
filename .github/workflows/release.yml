@@ -1,0 +1,333 @@
+name: Build, security checks and semantic release
+
+# Kontrakt wp-updater (mariuszjarota/wp-updater): każdy push do main buduje kandydata na release,
+# a publikuje dopiero po wszystkich bramkach. Wersję nadaje ten workflow; nie edytuj jej ręcznie.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MAIN_FILE: wp-desk.php
+  KIND: plugin
+
+jobs:
+  quality:
+    name: PHP checks, tests and security analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          coverage: none
+      - name: PHP syntax check
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find . -type f -name '*.php' -not -path './.git/*' -not -path './vendor/*' -print0)
+          test "${#files[@]}" -gt 0
+          for file in "${files[@]}"; do php -l "$file"; done
+      - name: JavaScript syntax check
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' f; do node --check "$f"; done < <(find assets -type f -name '*.js' -print0 2>/dev/null)
+      - name: Project tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f tests/run.php ]; then php tests/run.php; fi
+          if [ -f tests/validate-blocks.py ]; then python3 tests/validate-blocks.py; fi
+      - name: Install Semgrep
+        run: pipx install semgrep
+      - name: PHP security scan
+        run: semgrep scan --config p/php --error --exclude vendor --exclude node_modules --exclude tests .
+
+  php-runtime-compatibility:
+    name: PHP ${{ matrix.php }} compatibility
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.2', '8.3']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - name: Lint every PHP source file and run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find . -type f -name '*.php' -not -path './.git/*' -not -path './vendor/*' -print0)
+          for file in "${files[@]}"; do php -l "$file"; done
+          if [ -f tests/run.php ]; then php tests/run.php; fi
+
+  wordpress-compatibility:
+    name: WordPress ${{ matrix.wordpress }} compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        wordpress: ['7.1.5', '7.2']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure WordPress test environment
+        shell: bash
+        run: |
+          SLUG="${GITHUB_REPOSITORY#*/}"
+          CORE='null'
+          if [ "${{ matrix.wordpress }}" != "latest" ]; then CORE='"WordPress/WordPress#${{ matrix.wordpress }}"'; fi
+          if [ "$KIND" = "theme" ]; then
+            printf '{"core": %s, "themes": ["."], "testsEnvironment": false}\n' "$CORE" > .wp-env.json
+          else
+            printf '{"core": %s, "plugins": ["."], "testsEnvironment": false}\n' "$CORE" > .wp-env.json
+          fi
+      - name: Start WordPress
+        run: npx --yes --package=@wordpress/env wp-env start
+      - name: Activate and smoke-test
+        shell: bash
+        run: |
+          set -euo pipefail
+          SLUG="${GITHUB_REPOSITORY#*/}"
+          if [ "$KIND" = "theme" ]; then
+            npx --yes --package=@wordpress/env wp-env run cli wp theme activate "$SLUG"
+          else
+            npx --yes --package=@wordpress/env wp-env run cli wp plugin activate "$SLUG"
+          fi
+          npx --yes --package=@wordpress/env wp-env run cli wp eval 'echo "WordPress " . get_bloginfo("version") . " OK\n";'
+          BODY="$(curl -sS -m 60 http://localhost:8888/)"
+          if grep -Eiq 'Fatal error|Parse error|Uncaught' <<< "$BODY"; then echo "Fatal error on the front page"; exit 1; fi
+          if [ "$KIND" = "plugin" ]; then
+            npx --yes --package=@wordpress/env wp-env run cli wp eval 'if ( "" === (string) wp_get_theme()->get("Name") ) { exit( 1 ); }'
+          fi
+      - name: Stop WordPress
+        if: always()
+        run: npx --yes --package=@wordpress/env wp-env stop || true
+
+  build:
+    name: Build release candidate (no publication)
+    needs: [quality, php-runtime-compatibility, wordpress-compatibility]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      skip_release: ${{ steps.version.outputs.skip_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Calculate candidate version from the latest published release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+          CURRENT="$(php -r '$s=file_get_contents(getenv("MAIN_FILE")); if (preg_match("/^[ \\t*]*Version:\\s*([0-9][0-9A-Za-z.+-]*)/m",$s,$m)) echo $m[1];')"
+          test -n "$CURRENT" || { echo "Version header missing in $MAIN_FILE"; exit 1; }
+          PREVIOUS_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          if [[ -n "$PREVIOUS_TAG" ]]; then
+            BASE="${PREVIOUS_TAG#v}"
+            CHANGES="$(git diff --name-only "$PREVIOUS_TAG" HEAD -- . ':!tests' ':!.github' ':!*.md')"
+            if [[ -z "$CHANGES" ]]; then
+              echo "No runtime changes since $PREVIOUS_TAG; testing the candidate without publishing."
+              echo "value=$CURRENT" >> "$GITHUB_OUTPUT"
+              echo "previous_tag=$PREVIOUS_TAG" >> "$GITHUB_OUTPUT"
+              echo "skip_release=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            RANGE="$PREVIOUS_TAG..HEAD"
+          else
+            BASE="$CURRENT"
+            RANGE="HEAD"
+          fi
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE"
+          MAJOR="${MAJOR:-0}"; MINOR="${MINOR:-0}"; PATCH="${PATCH:-0}"
+          MESSAGES="$(git log --format=%B "$RANGE" 2>/dev/null || true)"
+          if grep -Eiq 'BREAKING CHANGE:|^[a-zA-Z]+(\([^)]*\))?!:|\[major\]' <<< "$MESSAGES"; then
+            MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0; LEVEL="major"
+          elif grep -Eiq '^(feat|feature)(\([^)]*\))?:|\[minor\]' <<< "$MESSAGES"; then
+            MINOR=$((MINOR + 1)); PATCH=0; LEVEL="minor"
+          else
+            PATCH=$((PATCH + 1)); LEVEL="patch (default)"
+          fi
+          VERSION="$MAJOR.$MINOR.$PATCH"
+          echo "Release candidate: $BASE -> $VERSION ($LEVEL); previous: ${PREVIOUS_TAG:-none}"
+          VERSION="$VERSION" php -r '
+            $p = getenv("MAIN_FILE");
+            $s = file_get_contents($p);
+            $v = getenv("VERSION");
+            $s = preg_replace_callback("/^([ \\t*]*Version:\\s*)[0-9]+\\.[0-9]+\\.[0-9]+.*$/m", function ($m) use ($v) { return $m[1] . $v; }, $s, 1, $h);
+            if ($h !== 1) { fwrite(STDERR, "Could not update the version header\\n"); exit(1); }
+            file_put_contents($p, $s);
+          '
+          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "previous_tag=$PREVIOUS_TAG" >> "$GITHUB_OUTPUT"
+          echo "skip_release=false" >> "$GITHUB_OUTPUT"
+      - name: Build installable ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          SLUG="${GITHUB_REPOSITORY#*/}"
+          mkdir -p "dist/$SLUG"
+          rsync -a ./ "dist/$SLUG/" --exclude '.git' --exclude '.github' --exclude 'dist' --exclude 'tests' --exclude 'docs' --exclude 'node_modules' --exclude 'vendor/bin' --exclude '.env*' --exclude '.wp-env*' --exclude 'CLAUDE.md' --exclude '*.log' --exclude '*.sql' --exclude '*.pem' --exclude '*.key'
+          cd dist
+          zip -qr "$SLUG.zip" "$SLUG"
+          unzip -t "$SLUG.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wordpress-build
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  packaged-compatibility:
+    name: Installable ZIP and upgrade on WordPress ${{ matrix.wordpress }}
+    needs: build
+    if: needs.build.outputs.skip_release != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        wordpress: ['7.1.5', '7.2']
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wordpress-build
+          path: dist
+      - name: Validate ZIP structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          SLUG="${GITHUB_REPOSITORY#*/}"
+          test -s "dist/$SLUG.zip"
+          unzip -t "dist/$SLUG.zip"
+          mapfile -t tops < <(unzip -Z1 "dist/$SLUG.zip" | awk -F/ 'NF {print $1}' | sort -u)
+          test "${#tops[@]}" -eq 1
+          test "${tops[0]}" = "$SLUG"
+          if [ "$KIND" = "theme" ]; then unzip -Z1 "dist/$SLUG.zip" | grep -qx "$SLUG/style.css"; else unzip -Z1 "dist/$SLUG.zip" | grep -qx "$SLUG/$MAIN_FILE"; fi
+          if unzip -Z1 "dist/$SLUG.zip" | grep -E '(^|/)(\.git|\.github|node_modules|tests)(/|$)|(^|/)\.env|\.(log|sql|pem|key)$'; then echo "Forbidden files in the ZIP"; exit 1; fi
+      - name: Download the previous release (upgrade test)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          SLUG="${GITHUB_REPOSITORY#*/}"
+          mkdir -p previous
+          TAG="${{ needs.build.outputs.previous_tag }}"
+          if [ -n "$TAG" ]; then gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$SLUG.zip" --dir previous || true; fi
+          ls previous || true
+      - name: Configure and start WordPress
+        shell: bash
+        run: |
+          CORE='null'
+          if [ "${{ matrix.wordpress }}" != "latest" ]; then CORE='"WordPress/WordPress#${{ matrix.wordpress }}"'; fi
+          printf '{"core": %s, "testsEnvironment": false}\n' "$CORE" > .wp-env.json
+          npx --yes --package=@wordpress/env wp-env start
+      - name: Install the ZIP, upgrade from the previous release
+        shell: bash
+        run: |
+          set -euo pipefail
+          SLUG="${GITHUB_REPOSITORY#*/}"
+          CLI="$(docker ps --format '{{.Names}}' | grep -E 'cli-1$' | grep -v tests | head -n 1)"
+          WP="npx --yes --package=@wordpress/env wp-env run cli wp"
+          docker cp "dist/$SLUG.zip" "$CLI:/tmp/new.zip"
+          NOUN="plugin"; [ "$KIND" = "theme" ] && NOUN="theme"
+          if [ -f "previous/$SLUG.zip" ]; then
+            docker cp "previous/$SLUG.zip" "$CLI:/tmp/old.zip"
+            $WP $NOUN install /tmp/old.zip --activate
+            OLD="$($WP $NOUN get "$SLUG" --field=version | tail -n 1)"
+            $WP $NOUN install /tmp/new.zip --force
+            NEW="$($WP $NOUN get "$SLUG" --field=version | tail -n 1)"
+            echo "Upgrade $OLD -> $NEW"
+            test "$OLD" != "$NEW"
+          else
+            $WP $NOUN install /tmp/new.zip --activate
+          fi
+          $WP $NOUN activate "$SLUG" || true
+          $WP eval 'echo "loaded OK\n";'
+          BODY="$(curl -sS -m 60 http://localhost:8888/)"
+          if grep -Eiq 'Fatal error|Parse error|Uncaught' <<< "$BODY"; then echo "Fatal error on the front page"; exit 1; fi
+      - name: Stop WordPress
+        if: always()
+        run: npx --yes --package=@wordpress/env wp-env stop || true
+
+  publish-release:
+    name: Publish only after every release gate passes
+    if: github.event_name != 'pull_request' && needs.build.outputs.skip_release != 'true'
+    needs: [build, packaged-compatibility]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Commit and tag the verified version
+        id: publish-version
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$GITHUB_REF_NAME"
+          REMOTE_SHA="$(git rev-parse FETCH_HEAD)"
+          if [[ "$REMOTE_SHA" != "$GITHUB_SHA" || "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "The branch moved after this candidate was tested; refusing to publish a stale commit."
+            exit 1
+          fi
+          php -r '
+            $p = getenv("MAIN_FILE");
+            $s = file_get_contents($p);
+            $v = getenv("VERSION");
+            $s = preg_replace_callback("/^([ \\t*]*Version:\\s*)[0-9]+\\.[0-9]+\\.[0-9]+.*$/m", function ($m) use ($v) { return $m[1] . $v; }, $s, 1, $h);
+            if ($h !== 1) { fwrite(STDERR, "Could not write the verified version\\n"); exit(1); }
+            file_put_contents($p, $s);
+          '
+          git add "$MAIN_FILE"
+          if ! git diff --cached --quiet; then git commit -m "chore(release): v$VERSION [skip ci]"; fi
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          if git rev-parse "refs/tags/v$VERSION" >/dev/null 2>&1; then
+            if [[ "$(git rev-list -n 1 "v$VERSION")" != "$COMMIT_SHA" ]]; then
+              echo "Tag v$VERSION already exists on a different commit."
+              exit 1
+            fi
+          else
+            git tag "v$VERSION" "$COMMIT_SHA"
+          fi
+          git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/v$VERSION"
+          echo "commit_sha=$COMMIT_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: wordpress-build
+          path: dist
+      - name: Publish the tested artifact
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ steps.publish-version.outputs.commit_sha }}
+          name: v${{ needs.build.outputs.version }}
+          files: dist/*.zip
+          generate_release_notes: true
+          overwrite_files: true
+          make_latest: true
