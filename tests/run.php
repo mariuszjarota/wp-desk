@@ -28,6 +28,18 @@ foreach ( glob( $root . '/{*.php,includes/*.php}', GLOB_BRACE ) as $f ) { $src .
 ok( 0 === preg_match( '/require(_once)?[^;]*de-(formularz|biuro|oferty|opinie|cennik)/', $src ), 'no require of any de-* plugin' );
 ok( 0 === preg_match( '/function_exists\(\s*[\'"]de_(?!fz_create)/', $src ), 'only the optional de-formularz adapter probes de_* functions' );
 
+/* ---------- WP-Store compatibility (https://github.com/mariuszjarota/wp-store) ---------- */
+$man = json_decode( file_get_contents( $root . '/wp-store.json' ), true );
+ok( is_array( $man ) && 'plugin' === $man['type'] && 'wp-desk' === $man['slug'] && is_string( $man['name'] ), 'wp-store.json: valid, type plugin, slug wp-desk' );
+ok( filesize( $root . '/wp-store.json' ) < 65536, 'wp-store.json is under the 64 KB limit' );
+ok( ! isset( $man['version'] ), 'wp-store.json carries no version (CI owns the version, so it cannot drift)' );
+ok( is_file( $root . '/wp-desk.php' ), 'main file wp-desk.php at the package root' );
+ok( (bool) preg_match( '/^ \* Plugin Name: .+$/m', $head ) && (bool) preg_match( '/^ \* Version: \d+\.\d+\.\d+$/m', $head ), 'header: Plugin Name and strict SemVer Version' );
+$ga = file_get_contents( $root . '/.gitattributes' );
+$leak = true;
+foreach ( array( 'tests', 'docs', '.github', 'CLAUDE.md' ) as $dev ) { if ( false === strpos( $ga, '/' . $dev ) ) { $leak = false; } }
+ok( $leak, '.gitattributes keeps tests, docs, .github and CLAUDE.md out of the GitHub source archive' );
+
 /* ---------- Field normalizer ---------- */
 $n = wpdesk_normalize( array(
 	array( 'key' => 'your-name', 'label' => 'Your name', 'value' => 'Anna Nowak' ),

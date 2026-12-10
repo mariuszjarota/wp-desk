@@ -9,6 +9,7 @@ Publiczna wtyczka open source (GPL-2.0-or-later): wspólna skrzynka na zgłoszen
 - PHP 7.4+, WordPress 6.5+. Bez zależności i bibliotek zewnętrznych.
 
 ## Zakres
+- **Zgodność z WP-Store** (mariuszjarota/wp-store): instaluje z archiwum tagu `vX.Y.Z` (zipball), nie z assetu wydania. Trzymaj `wp-store.json` (type plugin, slug wp-desk, **bez wersji**, żeby nie rozjeżdżała się z CI) i `.gitattributes` z `export-ignore` dla tests/docs/.github/CLAUDE.md. Nagłówek: Plugin Name, SemVer Version, Text Domain.
 - **Samodzielna i niezależna od ekosystemu `de-*`**. Jedyny ślad to opcjonalny adapter de-formularz (`de_form_lead_saved`, CPT `zgloszenia`) w `includes/sources.php`; żadnych `require` ani zależności. Publiczny kod nie zawiera nic specyficznego dla Dobrego Elektryka poza tym adapterem.
 - Model: CPT `wpdesk_ticket` (prywatny) + `wpdesk_msg` (dzieci, kierunek `in`/`out`/`note`). Meta `_wd_*`. Prefiks funkcji `wpdesk_`, klasy CSS `wpd-`.
 - Adaptery formularzy wołają tylko `wpdesk_ingest()`; wybór źródeł w ustawieniach. Nowy adapter = hook + test z payloadem + wiersz w README.

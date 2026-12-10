@@ -58,9 +58,14 @@ How fields are mapped: the first e-mail-like value becomes the customer's addres
 
 ## Install
 
+**With [WP-Store](https://github.com/mariuszjarota/wp-store)** (GitHub catalog, installer and updater): open **WP-Store → Sources**, make sure the `mariuszjarota` owner is listed, find `wp-desk` in the plugin catalog and install it. Updates arrive through the normal WordPress update screen. The repository ships a `wp-store.json` manifest and keeps tests and docs out of the GitHub source archive that WP-Store installs.
+
+**Manually:**
+
 1. Download the latest `wp-desk.zip` from [Releases](../../releases).
 2. In WordPress open **Plugins → Add New → Upload Plugin**, choose the ZIP and activate it.
-3. Open **Desk → Settings**, tick the form sources you use and set your sender name and address.
+
+Then open **Desk → Settings**, tick the form sources you use and set your sender name and address.
 
 Requires WordPress 6.5+ and PHP 7.4+. Mail is sent with `wp_mail()`, so pair it with an SMTP plugin for reliable delivery.
 
